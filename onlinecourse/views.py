@@ -1,7 +1,7 @@
 from django.shortcuts import render
 from django.http import HttpResponseRedirect
 # <HINT> Import any new Models here
-from .models import Course, Enrollment
+from .models import Course, Enrollment, Question, Choice, Submission
 from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
@@ -134,3 +134,42 @@ def extract_answers(request):
 
 
 
+
+# AI-assisted practice implementation.
+from django.views.decorators.http import require_POST
+from django.db import transaction
+
+
+@require_POST
+@transaction.atomic
+def submit(request, course_id):
+    if not request.user.is_authenticated:
+        return redirect('onlinecourse:login')
+    course = get_object_or_404(Course, pk=course_id)
+    enrollment = get_object_or_404(Enrollment, course=course, user=request.user)
+    selected_ids = [int(value) for value in request.POST.getlist('choice') if value.isdigit()]
+    selected = Choice.objects.filter(question__course=course, pk__in=selected_ids)
+    submission = Submission.objects.create(enrollment=enrollment)
+    submission.choices.set(selected)
+    return redirect('onlinecourse:show_exam_result', course_id=course.pk, submission_id=submission.pk)
+
+
+def show_exam_result(request, course_id, submission_id):
+    if not request.user.is_authenticated:
+        return redirect('onlinecourse:login')
+    course = get_object_or_404(Course, pk=course_id)
+    submission = get_object_or_404(Submission, pk=submission_id, enrollment__course=course, enrollment__user=request.user)
+    selected_ids = set(submission.choices.values_list('pk', flat=True))
+    results = []
+    earned = total = 0
+    for question in course.question_set.prefetch_related('choice_set'):
+        total += question.grade
+        correct = question.is_get_score(selected_ids)
+        if correct:
+            earned += question.grade
+        results.append({'question': question, 'correct': correct})
+    grade = round(100 * earned / total, 1) if total else 0
+    return render(request, 'onlinecourse/exam_result_bootstrap.html', {
+        'course': course, 'grade': grade, 'earned': earned, 'total': total,
+        'passed': grade >= 80, 'results': results, 'selected_ids': selected_ids,
+    })
